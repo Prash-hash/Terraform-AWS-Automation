@@ -1,0 +1,28 @@
+
+# Terraform working directory
+.terraform/
+
+# Terraform state files
+*.tfstate
+*.tfstate.*
+errored.tfstate
+
+# Terraform plan files
+tfplan
+*.tfplan
+
+# Variable files (may contain sensitive values)
+*.tfvars
+*.tfvars.json
+
+# Crash logs
+crash.log
+crash.*.log
+
+# Local CLI configuration and credentials
+.terraformrc
+terraform.rc
+
+# OS files
+Thumbs.db
+.DS_Store
