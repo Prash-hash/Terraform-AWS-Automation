@@ -11,9 +11,13 @@ permissions:
   id-token: write
   contents: read
 
+concurrency:
+  group: terraform-production
+  cancel-in-progress: false
+
 jobs:
-  terraform:
-    name: Terraform Plan
+  plan:
+    name: Terraform Format, Validate and Plan
     runs-on: ubuntu-latest
 
     steps:
@@ -28,19 +32,82 @@ jobs:
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
 
       - name: Terraform Format
         run: terraform fmt -check -recursive
 
       - name: Terraform Init
-        run: terraform init
+        run: terraform init -input=false -lockfile=readonly
 
       - name: Terraform Validate
         run: terraform validate
 
       - name: Terraform Plan
         run: |
-          terraform plan \
+          terraform plan -input=false -out=tfplan \
             -var="ami_id=ami-032e9b26bf92f71cf" \
             -var="ssh_allowed_cidr=49.207.232.242/32" \
             -var="s3_bucket_name=project-03-terraform-267278680285-eun1-app"
+
+      - name: Encrypt Terraform Plan
+        env:
+          TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -salt \
+            -in tfplan \
+            -out tfplan.enc \
+            -pass env:TF_PLAN_ENCRYPTION_KEY
+          rm tfplan
+
+      - name: Upload encrypted Terraform Plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-encrypted-plan
+          path: tfplan.enc
+          retention-days: 7
+
+  apply:
+    name: Terraform Apply
+    runs-on: ubuntu-latest
+    needs: plan
+    environment: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::267278680285:role/project-03-github-actions-role
+          aws-region: eu-north-1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+
+      - name: Terraform Init
+        run: terraform init -input=false -lockfile=readonly
+
+      - name: Download encrypted Terraform Plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-encrypted-plan
+
+      - name: Decrypt Terraform Plan
+        env:
+          TF_PLAN_ENCRYPTION_KEY: ${{ secrets.TF_PLAN_ENCRYPTION_KEY }}
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -in tfplan.enc \
+            -out tfplan \
+            -pass env:TF_PLAN_ENCRYPTION_KEY
+
+      - name: Terraform Apply
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Terraform Outputs
+        run: terraform output -no-color
