@@ -111,3 +111,82 @@ jobs:
 
       - name: Terraform Outputs
         run: terraform output -no-color
+
+      - name: Infrastructure Validation
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          INSTANCE_ID=$(terraform output -raw ec2_instance_id)
+          ELASTIC_IP=$(terraform output -raw elastic_ip)
+          VPC_ID=$(terraform output -raw vpc_id)
+          S3_BUCKET=$(terraform output -raw s3_bucket_name)
+          APPLICATION_URL=$(terraform output -raw application_url)
+
+          echo "Checking EC2 instance..."
+          INSTANCE_STATE=$(aws ec2 describe-instances \
+            --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].State.Name' \
+            --output text)
+
+          test "$INSTANCE_STATE" = "running"
+          echo "EC2 instance: RUNNING"
+
+          echo "Checking Elastic IP..."
+          PUBLIC_IP=$(aws ec2 describe-instances \
+            --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].PublicIpAddress' \
+            --output text)
+
+          test "$PUBLIC_IP" = "$ELASTIC_IP"
+          echo "Elastic IP: VERIFIED"
+
+          echo "Checking VPC..."
+          INSTANCE_VPC=$(aws ec2 describe-instances \
+            --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].VpcId' \
+            --output text)
+
+          test "$INSTANCE_VPC" = "$VPC_ID"
+          echo "VPC: VERIFIED"
+
+          echo "Checking Security Group..."
+          SG_ID=$(aws ec2 describe-instances \
+            --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].SecurityGroups[0].GroupId' \
+            --output text)
+
+          aws ec2 describe-security-groups \
+            --group-ids "$SG_ID" >/dev/null
+
+          echo "Security Group: VERIFIED"
+
+          echo "Checking EC2 Instance Profile..."
+          PROFILE_ARN=$(aws ec2 describe-instances \
+            --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].IamInstanceProfile.Arn' \
+            --output text)
+
+          test "$PROFILE_ARN" != "None"
+          echo "Instance Profile: VERIFIED"
+
+          echo "Checking S3 bucket..."
+          aws s3api head-bucket --bucket "$S3_BUCKET"
+          echo "S3 bucket: VERIFIED"
+
+          echo "Checking Nginx website..."
+          WEBSITE_OK=false
+
+          for attempt in {1..12}; do
+            if curl --fail --silent "$APPLICATION_URL" | grep -Fq "Welcome to Project 03!"; then
+              WEBSITE_OK=true
+              break
+            fi
+            echo "Website not ready. Retrying..."
+            sleep 10
+          done
+
+          test "$WEBSITE_OK" = true
+          echo "Nginx website: VERIFIED"
+
+          echo "All infrastructure validation checks passed!"
